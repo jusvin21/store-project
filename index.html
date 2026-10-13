@@ -435,7 +435,14 @@ body.simple .modes,body.simple .bigrow{display:grid;grid-template-columns:1fr 1f
 /* the code spans the full width, so a long name can never squeeze it */
 .label.mini .lcode{flex:0 0 auto;font-family:var(--mono);font-weight:700;
   line-height:1.1;letter-spacing:.02em;text-align:left;white-space:nowrap;overflow:hidden;
-  border-top:0.15mm solid #000;padding-top:0.3mm;margin-top:0.3mm;font-size:var(--lfc,2.1mm)}
+  border-top:0.15mm solid #000;padding-top:0.3mm;margin-top:0.3mm;font-size:var(--lfc,2.1mm);
+  display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;column-gap:0.5mm;
+  max-height:calc(var(--lfc,2.1mm)*1.1 + 0.6mm)}
+/* The code never shrinks. The date is shown whole or not at all: if it does
+   not fit beside the code it wraps onto a hidden second line, because
+   "13/10/2" is worse than no date. */
+.label.mini .lcode .lc{flex:0 0 auto;letter-spacing:0}
+.label.mini .lcode .ldt{flex:0 0 auto;font-size:var(--lfm,1.25mm);letter-spacing:0}
 .labelgrid.minigrid{grid-template-columns:repeat(auto-fill,minmax(var(--lw,25mm),var(--lw,25mm)));gap:12px;align-items:start}
 .labelgrid.minigrid .lsel{font-size:11px;padding:3px 10px;margin-bottom:6px}
 .minihold{display:flex;flex-direction:column;align-items:flex-start}
@@ -696,6 +703,7 @@ body.smopen{overflow:hidden}
         </div><span class="hint" id="dPrev"></span></label>
       <label class="f"><span>Vendor</span><input id="dVen" list="venL"><datalist id="venL"></datalist></label>
       <label class="f"><span>Vendor lot / invoice no.</span><input id="dLot"></label>
+      <label class="f"><span>Rack</span><input id="dRack" list="rackL" placeholder="where it is going" autocomplete="off"><datalist id="rackL"></datalist></label>
       <label class="f"><span>Received on</span><input id="dDate" type="date"></label>
       <label class="f"><span>Expiry (if any)</span><input id="dExp" type="date"></label>
       <label class="f"><span>Rate per unit</span><input id="dRate" type="number" inputmode="decimal" step="any" value="0"></label>
@@ -1150,7 +1158,8 @@ function qrSVG(t){const g=qrMatrix(t);if(!g)return '<svg viewBox="0 0 10 10"></s
    Stock on hand is never stored. It is always the sum of the
    movement log, so the numbers can always be explained.
    ============================================================ */
-const BUILD='2026-09-30.34';
+const BUILD='2026-10-13.36';
+var BULK=0;          /* >0 while a bulk delivery is being created */
 const LK='storectl:v2';
 let DB={items:[],batches:[],moves:[],seq:1,
         settings:{prefix:'RM',cur:'₹',expDays:30,user:'',beep:1,simple:0,backend:'local',sbUrl:'',sbKey:'',
@@ -1193,7 +1202,7 @@ const Local={
       if(localMode==='local'){localStorage.setItem(LK,s);return true;}
     }catch(e){toast('Could not save locally — download a backup',true);}return false;}
 };
-function persistLocal(){clearTimeout(saveT);saveT=setTimeout(()=>Local.save(DB),150);}
+function persistLocal(){ if(BULK) return; clearTimeout(saveT);saveT=setTimeout(()=>Local.save(DB),150);}
 
 /* ---------- Supabase (plain REST, no library) ---------- */
 function sbBase(u){
@@ -1270,7 +1279,7 @@ const SB={
       whole:!!r.whole_only, serial:!!r.tracked, packSet:!!r.pack_set}));
     DB.batches=batches.map(r=>({bcode:r.batch_code,code:r.item_code,ven:r.vendor||'',lot:r.lot_no||'',
       recv:r.received_on||'',exp:r.expiry||'',rate:+r.rate||0,
-      qty0:+r.pack_size||0, printed:r.printed_at||null, uid:r.uid||''}));
+      qty0:+r.pack_size||0, printed:r.printed_at||null, uid:r.uid||'', rack:r.rack||''}));
     const sMoves=moves.map(r=>({id:r.id,ts:r.created_at,bcode:r.batch_code||'',code:r.item_code,
       type:r.kind,qty:+r.qty,note:r.note||'',user:r.operator||''}));
     const sItems=DB.items, sBatches=DB.batches;   /* already mapped above */
@@ -1309,22 +1318,49 @@ const SB={
    retries. A pull never runs over unsent work, so a pack booked in
    on a weak signal can no longer vanish from the device.
    ============================================================ */
-const itemRow=it=>({code:it.code,name:it.name,category:it.cat,unit:it.unit,min_qty:it.min,
+/* The server may be running an older schema than the app. Any column it
+   refuses once is remembered here and left out from then on, so a missing
+   column slows nothing down and nothing lands in the stuck list. */
+function dropCols(){ return DB.settings.dropCols||(DB.settings.dropCols={}); }
+function keepCols(tbl,row){
+  const d=dropCols();
+  for(const k in row) if(d[tbl+'.'+k]) delete row[k];
+  return row;
+}
+const itemRow=it=>keepCols('items',{code:it.code,name:it.name,category:it.cat,unit:it.unit,min_qty:it.min,
   rate:it.rate,supplier:it.sup,location:it.loc,notes:it.note,
   pack:it.pack||null,pack_qty:packSize(it)||0,
   whole_only:!!it.whole,tracked:!!it.serial,pack_set:!!it.packSet});
-const batchRow=b=>({batch_code:b.bcode,item_code:b.code,vendor:b.ven||null,lot_no:b.lot||null,
+const batchRow=b=>keepCols('batches',{batch_code:b.bcode,item_code:b.code,vendor:b.ven||null,lot_no:b.lot||null,
   received_on:b.recv||null,expiry:b.exp||null,rate:b.rate||0,
-  pack_size:b.qty0||0,printed_at:b.printed||null,uid:b.uid||null});
-const moveRow=m=>({id:m.id,item_code:m.code,batch_code:m.bcode||null,kind:m.type,
+  pack_size:b.qty0||0,printed_at:b.printed||null,uid:b.uid||null,rack:b.rack||null});
+const moveRow=m=>keepCols('movements',{id:m.id,item_code:m.code,batch_code:m.bcode||null,kind:m.type,
   qty:m.qty,note:m.note||null,operator:m.user||null,created_at:m.ts});
 
+/* 13/10/26 — the form the storeman reads off the roll */
+function dmy(d){
+  const x=String(d||'').trim();
+  let m=/^(\d{4})-(\d{2})-(\d{2})/.exec(x);
+  if(m) return m[3]+'/'+m[2]+'/'+m[1].slice(2);
+  m=/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/.exec(x);
+  if(m) return ('0'+m[1]).slice(-2)+'/'+('0'+m[2]).slice(-2)+'/'+m[3].slice(-2);
+  return '';
+}
 function outbox(){ return DB.outbox||(DB.outbox=[]); }
-function saveNow(){ clearTimeout(saveT); Local.save(DB); }   /* the queue must survive a crash */
+/* Saving means writing the whole database out as text. That is cheap once
+   and ruinous two hundred times: a delivery of 100 tracked rolls used to
+   trigger 200 full writes, each one bigger than the last, which is what
+   froze the page and overflowed the browser's storage. Bulk mode holds
+   every write back and does one at the end. */
+function bulkStart(){ BULK++; }
+function bulkEnd(){ if(--BULK>0) return; saveNow(); renderStatus(); flushSoon(0); }
+function saveNow(){ if(BULK) return; clearTimeout(saveT); Local.save(DB); }   /* the queue must survive a crash */
 function enqueue(op){
   if(!SB.on) return;
   op.oid=uid(); op.tries=0; op.err=null; op.at=nowISO();
-  outbox().push(op); saveNow(); renderStatus();
+  outbox().push(op);
+  if(BULK) return;                 /* one save and one send for the whole run */
+  saveNow(); renderStatus();
   flushSoon(0);
 }
 
@@ -1452,12 +1488,75 @@ async function autoPull(){
 }
 function flushSoon(ms){ clearTimeout(flushTimer); flushTimer=setTimeout(flush,ms); }
 
+/* ---------- sending in groups ----------
+   One request per record meant 1,800 round trips for a 900-roll delivery —
+   minutes on a weak signal, with the other phones blind the whole time.
+   New packs and movements at the head of the queue now go up together:
+   packs first (movements point at them), up to 200 rows a request.
+   Anything unusual in a group — a duplicate, a refused column, a clash —
+   sends that group back through the one-at-a-time path below, which
+   already knows how to handle each case. Re-sending is always safe. */
+const GROUP=200;
+function groupAt(q){
+  const g=[];
+  for(const op of q){
+    if(g.length>=GROUP) break;
+    if(op.k!=='insert'||(op.t!=='batches'&&op.t!=='movements')||!op.row) break;
+    g.push(op);
+  }
+  return g;
+}
+async function sendRows(t,rows){
+  const base=sbBase(DB.settings.sbUrl)+'/rest/v1/'+t;
+  let url=base, prefer='return=minimal';
+  if(t==='movements'){ url=base+'?on_conflict=id'; prefer='resolution=ignore-duplicates,return=minimal'; }
+  const r=await fetch(url,{method:'POST',headers:SB.h({'Prefer':prefer}),body:JSON.stringify(rows)});
+  let text=''; if(!r.ok){ try{text=await r.text();}catch(e){} }
+  return {ok:r.ok,status:r.status,text};
+}
+async function sendGroup(g){
+  /* rows in one request must carry the same columns, so split by shape
+     (records queued by an older build may lack the newer columns) */
+  for(const t of ['batches','movements']){
+    const parts={};
+    g.filter(o=>o.t===t).forEach(o=>{ const k=Object.keys(o.row).sort().join(',');
+      (parts[k]||(parts[k]=[])).push(o.row); });
+    for(const k in parts){
+      const res=await sendRows(t,parts[k]);
+      if(!res.ok) return res;
+    }
+  }
+  return {ok:true};
+}
+
 async function flush(){
-  if(flushing||!SB.on) return;
+  if(flushing||!SB.on||BULK) return;
   const q=outbox(); if(!q.length){ backoff=2000; renderStatus(); return; }
   flushing=true; renderStatus();
+  /* Draining 200 records used to mean 200 more full writes of the whole
+     database. Re-sending a record the server already has is harmless —
+     it answers 409 and we move on — so the queue is written out every
+     25 records instead of every one. */
+  let since=0;
+  const mark=f=>{ if(f||++since>=25){ since=0; saveNow(); renderStatus(); } };
+  let slow=0;                     /* records to send singly after a group fails */
   try{
     while(q.length){
+      if(slow<=0){
+        const g=groupAt(q);
+        if(g.length>=2){
+          let gr;
+          try{ gr=await sendGroup(g); }
+          catch(e){                              /* no network: wait and retry */
+            g[0].tries++; SB.ok=false; saveNow();
+            backoff=Math.min(backoff*2,30000); flushSoon(backoff); return;
+          }
+          SB.ok=true;
+          if(gr.ok){ q.splice(0,g.length); backoff=2000; mark(true); continue; }
+          slow=g.length;                         /* let the careful path sort it out */
+        }
+      }
+      if(slow>0) slow--;
       const op=q[0];
       let res;
       try{ res=await rawSend(op); }
@@ -1466,7 +1565,20 @@ async function flush(){
         backoff=Math.min(backoff*2,30000); flushSoon(backoff); return;
       }
       SB.ok=true;
-      if(res.ok){ q.shift(); saveNow(); backoff=2000; renderStatus(); continue; }
+      if(res.ok){ q.shift(); backoff=2000; mark(q.length===0); continue; }
+
+      /* A column this server has never heard of: drop it and re-send,
+         rather than setting a good record aside over a missing field. */
+      if(res.status===400&&/PGRST204|Could not find the|does not exist/i.test(res.text)){
+        const m=/'([A-Za-z_]+)' column|column "([A-Za-z_]+)"|column ([a-z_]+)\.([a-z_]+) does not exist/i.exec(res.text);
+        const col=m&&(m[1]||m[2]||m[4]);
+        if(col&&op.row&&Object.prototype.hasOwnProperty.call(op.row,col)){
+          dropCols()[op.t+'.'+col]=1;
+          delete op.row[col];
+          q.forEach(o=>{ if(o.t===op.t&&o.row) delete o.row[col]; });
+          saveNow(); continue;
+        }
+      }
 
       /* already there */
       if(res.status===409||/23505|duplicate key/i.test(res.text)){
@@ -1488,8 +1600,8 @@ async function flush(){
           q.shift(); DB.stuck=(DB.stuck||[]).concat([op]).slice(-500);
           saveNow(); renderStatus(); continue;
         }
-        if(op.t==='items'){ op.k='upsert'; saveNow(); continue; }   /* ours: just update it */
-        q.shift(); saveNow(); continue;
+        if(op.t==='items'){ op.k='upsert'; continue; }   /* ours: just update it */
+        q.shift(); mark(q.length===0); continue;
       }
 
       /* A refusal on one record must not hold up the other 474. Set it
@@ -1499,7 +1611,7 @@ async function flush(){
       DB.stuck=(DB.stuck||[]).concat([op]).slice(-500);
       saveNow(); renderStatus(); continue;
     }
-  } finally { flushing=false; renderStatus(); }
+  } finally { flushing=false; saveNow(); renderStatus(); }
   pullSoon(500);                                 /* queue empty: now safe to catch up */
 }
 
@@ -1527,7 +1639,14 @@ setInterval(async()=>{
 },1000);
 
 /* ---------- derived stock ---------- */
+/* Stock is worked out from the whole ledger. One screen refresh used to do
+   that once per item per table — 1,700+ times — which is what made the
+   page stall for seconds. Inside a refresh nothing can change, so the
+   answer is worked out once and reused until the refresh ends. Outside a
+   refresh it is always calculated fresh, exactly as before. */
+var SMC=null;
 function stockMaps(){
+  if(SMC) return SMC;
   const byItem={}, byBatch={};
   DB.items.forEach(i=>byItem[i.code]=0);
   DB.batches.forEach(b=>byBatch[b.bcode]=0);
@@ -1541,6 +1660,9 @@ function stockMaps(){
 }
 const item=c=>DB.items.find(i=>i.code.toUpperCase()===String(c).trim().toUpperCase())||null;
 const batch=c=>DB.batches.find(b=>b.bcode.toUpperCase()===String(c).trim().toUpperCase())||null;
+/* A pack sits where it was put, which is not always where the item as a
+   whole lives. The delivery's rack wins; the item's rack is the fallback. */
+const rackOf=(b,it)=>String((b&&b.rack)||(it&&it.loc)||'').trim();
 /* A pack that had to be renamed still answers to the code printed on the
    sticker already stuck to it. No reprint is needed just to keep scanning. */
 function aliasOf(c){
@@ -1654,22 +1776,38 @@ function devTag(){
   }
   return t;
 }
-function nextBatchCode(icode){
+/* Allocating codes one at a time means re-reading every pack in the
+   database for each one. Over a 400-roll delivery that is the second half
+   of the old freeze. codeRun reads the database once and then hands out
+   codes from memory, which is also the only way to be sure the run has no
+   internal duplicates. */
+function codeRun(icode){
   const tag=devTag();
   const pre=icode+'-'+tag;
+  const used=new Set();
+  DB.batches.forEach(b=>used.add(String(b.bcode).toUpperCase()));
+  (DB.usedCodes||[]).forEach(c=>used.add(String(c).toUpperCase()));
   let max=-1;
   DB.batches.forEach(b=>{
     if(b.bcode.indexOf(pre)!==0)return;
     const tail=b.bcode.slice(pre.length);
-    if(!/^[0-9A-Z]{1,2}$/.test(tail))return;
+    if(!/^[0-9A-Z]{1,3}$/.test(tail))return;
     let v=0; for(const ch of tail){const d=B36.indexOf(ch); if(d<0)return; v=v*36+d;}
     if(v>max)max=v;
   });
-  let n=max+1,c;
-  do{ let t='',v=n; do{t=B36[v%36]+t;v=Math.floor(v/36);}while(v>0);
-      c=pre+t; n++; }while(batch(c));
-  return c;
+  let n=max+1;
+  return function(){
+    let c;
+    for(;;){
+      let t='',v=n; do{t=B36[v%36]+t;v=Math.floor(v/36);}while(v>0);
+      c=pre+t; n++;
+      if(!used.has(c.toUpperCase())) break;
+    }
+    used.add(c.toUpperCase());
+    return c;
+  };
 }
+function nextBatchCode(icode){ return codeRun(icode)(); }
 function nextBatchCodeOld(icode){
   const pre=icode+'-';
   let max=-1;
@@ -2237,6 +2375,8 @@ function go(v){
   if(v==='scan'){ window.scrollTo({top:0,behavior:'smooth'});
     if(!isTouch()) $('#scanInput').focus(); closeSheet(); paintNav(); return; }
   view=v;
+  if(v==='labels'&&staleLabels){ staleLabels=false; renderLabels(); }
+  if(v==='log'&&staleLog){ staleLog=false; renderLog(); }
   $$('section.view').forEach(s=>s.classList.toggle('on',s.id==='v-'+v));
   window.scrollTo({top:0,behavior:'smooth'});
   closeSheet(); paintNav(); hideTip();
@@ -2591,6 +2731,7 @@ function delPrev(){
 }
 $('#dItem').onchange=()=>{const it=item($('#dItem').value);
   if(it&&!numv($('#dRate').value))$('#dRate').value=it.rate;
+  if(it&&$('#dRack')&&!$('#dRack').value)$('#dRack').value=it.loc||'';
   $('#dPackFields').style.display='none'; dPackShow(); delUnits();};
 $('#dQty').addEventListener('input',delPrev);
 $('#dPer').addEventListener('input',delPrev);
@@ -2627,22 +2768,37 @@ $('#saveDel').onclick=async()=>{
         DB.batches.push({bcode:r.batch_code,code:it.code,qty0:0,recv:''}); });
     }catch(e){}
   }
+  const rack=$('#dRack')?$('#dRack').value.trim().toUpperCase():'';
   const meta={ven:$('#dVen').value.trim(),lot:$('#dLot').value.trim(),
-    recv:d,exp:$('#dExp').value,rate:numv($('#dRate').value)};
-  const note='Delivery'+(meta.ven?' from '+meta.ven:'')+(meta.lot?' · lot '+meta.lot:'');
+    recv:d,exp:$('#dExp').value,rate:numv($('#dRate').value),rack:rack};
+  const note='Delivery'+(meta.ven?' from '+meta.ven:'')+(meta.lot?' · lot '+meta.lot:'')
+            +(rack?' · rack '+rack:'');
   let made=[];
   if(isSerial(it)){
     const n=Math.round(inPacks?typed:toPacks(it,q));
     if(n<1){toast('Enter how many '+packName(it,2)+' arrived',true);return;}
-    if(n>200&&!confirm('Create '+n+' separate '+packName(it,n)+', each with its own code and label?'))return;
+    if(n>1000){toast('That is '+fmt(n)+' separate '+packName(it,n)+' — book it in a few hundred at a time',true);$('#dQty').focus();return;}
+    if(n>300&&!confirm('Create '+n+' separate '+packName(it,n)+', each with its own code and label?\n\nThis takes a few seconds. Do not close the page.'))return;
     const sz=per||packSize(it);
-    for(let k=0;k<n;k++){
-      const bb=Object.assign({bcode:nextBatchCode(it.code),code:it.code,qty0:sz,uid:uid()},meta);
-      DB.batches.push(bb); made.push(bb);
-      await pushBatch(bb);
-      await pushMove({id:uid(),ts:nowISO(),bcode:bb.bcode,code:it.code,type:'IN',
-        qty:sz,note:note+' · '+fmt(sz)+' '+unitName(it,sz)+'/'+it.pack,user:DB.settings.user||'—'});
-    }
+    const nextCode=codeRun(it.code);
+    const t0=Date.now();
+    bulkStart();
+    try{
+      for(let k=0;k<n;k++){
+        const bb=Object.assign({bcode:nextCode(),code:it.code,qty0:sz,uid:uid()},meta);
+        DB.batches.push(bb); made.push(bb);
+        pushBatch(bb);
+        pushMove({id:uid(),ts:nowISO(),bcode:bb.bcode,code:it.code,type:'IN',
+          qty:sz,note:note+' · '+fmt(sz)+' '+unitName(it,sz)+'/'+it.pack,user:DB.settings.user||'—'});
+        /* hand the browser back every 25 packs, so a long delivery shows
+           progress instead of looking dead */
+        if(n>40&&(k+1)%25===0&&(k+1)<n){
+          toast('Creating '+packName(it,2)+'  '+(k+1)+' of '+n+'…');
+          await new Promise(r=>setTimeout(r,0));
+        }
+      }
+    } finally { bulkEnd(); }
+    if(n>100) console.log('booked '+n+' packs in '+(Date.now()-t0)+'ms');
     lastMove=null;
   }else{
     const bb=Object.assign({bcode:nextBatchCode(it.code),code:it.code,qty0:q,uid:uid()},meta);
@@ -2650,13 +2806,20 @@ $('#saveDel').onclick=async()=>{
     const mv={id:uid(),ts:nowISO(),bcode:bb.bcode,code:it.code,type:'IN',qty:q,note:note,user:DB.settings.user||'—'};
     await pushMove(mv); lastMove=mv;
   }
+  /* a rack typed on the delivery is where this material now lives */
+  if(rack&&rack!==it.loc){ it.loc=rack; await pushItem(it,false); }
   const b=made[0];
   if(b.rate&&b.rate!==it.rate){it.rate=b.rate;await pushItem(it,false);}
   const copies=Math.max(0,Math.min(200,parseInt($('#dLbl').value)||0));
   $('#delPrev').style.display='';
   $('#delLabel').className='labelgrid'+(labelStyle()==='mini'?' minigrid':'');
   $('#delLabel').dataset.bc=b.bcode;
-  $('#delLabel').innerHTML=made.map(x=>labelHTML(x,it,false)).join('');
+  /* Drawing 500 QR stickers on screen froze the phone for seconds. The
+     preview shows the first dozen; Print still builds every one. */
+  const SHOW=12;
+  $('#delLabel').innerHTML=made.slice(0,SHOW).map(x=>labelHTML(x,it,false)).join('')
+    +(made.length>SHOW?`<div class="hint" style="grid-column:1/-1;padding:8px 0">
+        + ${made.length-SHOW} more — Print makes all ${made.length}</div>`:'');
   $('#delPrint').onclick=()=>{
     const cells=[];
     if(made.length>1) made.forEach(x=>cells.push(labelHTML(x,it,false)));
@@ -2697,12 +2860,15 @@ function applyLabelVars(){
    the real thing, not a scaled screenshot. */
 function miniLabel(b,it,chk){
   const code=b?b.bcode:it.code;
-  const packbit=hasPack(it)?(String(packSize(it))+' '+String(it.unit).toUpperCase()+'/'+it.pack.toUpperCase()):'';
-  const meta=b?(b.lot?'LOT '+b.lot:(b.recv||'')):(packbit||(it.loc?'RACK '+it.loc:(it.unit||'')));
   const thisSize=b&&b.qty0?b.qty0:packSize(it);
   const packbit2=hasPack(it)?(String(thisSize)+' '+String(it.unit).toUpperCase()+'/'+it.pack.toUpperCase()):'';
-  const l2=b?(packbit2||(b.ven?String(b.ven).slice(0,14):(b.recv||''))):(packbit2||'');
-  const l3=it.loc?('RACK '+it.loc):(b&&b.lot?('LOT '+String(b.lot).slice(0,10)):'');
+  const l2=b?(packbit2||(b.ven?String(b.ven).slice(0,14):'')):(packbit2||'');
+  const rk=rackOf(b,it);
+  const dt=dmy(b?b.recv:today());
+  /* Rack and date together did not fit beside the QR — the year was cut
+     off. The rack keeps line 3; the date sits on the bottom line, right of
+     the code, where there is spare width. */
+  const l3=rk?('RACK '+rk):(b&&b.lot?('LOT '+String(b.lot).slice(0,10)):'');
   return `<div class="minihold">
     ${chk?`<label class="lsel"><input type="checkbox" class="lchk" value="${esc(code)}" checked>print</label>`:''}
     <div class="label mini">
@@ -2714,15 +2880,16 @@ function miniLabel(b,it,chk){
           ${l3?`<div class="lmeta">${esc(l3)}</div>`:''}
         </div>
       </div>
-      <div class="lcode">${esc(code)}</div>
+      <div class="lcode"><span class="lc">${esc(code)}</span>${dt?`<span class="ldt">${esc(dt)}</span>`:''}</div>
     </div></div>`;
 }
 
 function bigLabel(b,it,chk){
   const code=b?b.bcode:it.code;
-  const l2=b?[b.ven,b.lot&&'LOT '+b.lot,b.recv].filter(Boolean).join(' · ')
-            :[it.cat,it.loc&&'RACK '+it.loc].filter(Boolean).join(' · ');
-  const l3=b?[it.unit,it.loc&&'RACK '+it.loc,b.exp&&'EXP '+b.exp].filter(Boolean).join(' · '):it.unit;
+  const rk=rackOf(b,it);
+  const l2=b?[b.ven,b.lot&&'LOT '+b.lot,dmy(b.recv)].filter(Boolean).join(' · ')
+            :[it.cat,rk&&'RACK '+rk].filter(Boolean).join(' · ');
+  const l3=b?[it.unit,rk&&'RACK '+rk,b.exp&&'EXP '+dmy(b.exp)].filter(Boolean).join(' · '):it.unit;
   return `<div class="label">
     ${chk?`<label class="lsel"><input type="checkbox" class="lchk" value="${esc(code)}" checked>print</label>`:''}
     <div class="top"><div class="qr">${qrSVG(code)}</div>
@@ -3097,8 +3264,10 @@ function tsplLabel(x0,b,it,labW,labH){
   const code=b?b.bcode:it.code;
   const thisSize=b&&b.qty0?b.qty0:packSize(it);
   const packbit=hasPack(it)?(String(thisSize)+' '+String(it.unit).toUpperCase()+'/'+it.pack.toUpperCase()):'';
-  const meta=packbit||(b?(b.lot?'LOT '+b.lot:(b.recv||'')):'');
-  const rack=it.loc?('RACK '+it.loc):'';
+  const meta=packbit||(b?(b.lot?'LOT '+b.lot:dmy(b.recv)):'');
+  const rk=rackOf(b,it);
+  const dt=dmy(b?b.recv:today());
+  const rack=rk?('RACK '+rk):'';
   const padL=0.6, qrCell=4, qrMM=(21*qrCell)/DPMM;
   const textL=padL+qrMM+0.7;
   const sideW=mm2d(Math.max(0,labW-textL-0.5));
@@ -3109,8 +3278,19 @@ function tsplLabel(x0,b,it,labW,labH){
   o.push('QRCODE '+px+','+mm2d(0.5)+',Q,'+qrCell+',A,0,"'+tsplSafe(code)+'"');
   o.push('TEXT '+tx+','+mm2d(1.4)+',"1",0,1,1,"'+fitText(it.name,'1',sideW)+'"');
   if(meta) o.push('TEXT '+tx+','+mm2d(4.6)+',"1",0,1,1,"'+fitText(meta,'1',sideW)+'"');
-  if(rack) o.push('TEXT '+tx+','+mm2d(7.8)+',"1",0,1,1,"'+fitText(rack,'1',sideW)+'"');
+  /* date at the right end of the code line, only if it truly fits there
+     (font 1 = 8 dots a character, font 2 = 12); otherwise after the rack */
+  const codeW=tsplSafe(code).length*(codeFont==='2'?12:8), dtW=dt.length*8;
+  const right=x0+mm2d(labW-padL);
+  const dateOnCode=!!dt&&(px+codeW+mm2d(1.5)+dtW<=right);
+  const fits=t=>t.length*8<=sideW;
+  const both=[rack,dt].filter(Boolean).join(' ');
+  /* never a half date: whole beside the code, whole after the rack, whole
+     on its own line if there is no rack — or not printed */
+  const line3=dateOnCode?rack:(fits(both)?both:(rack||(dt&&fits(dt)?dt:'')));
+  if(line3) o.push('TEXT '+tx+','+mm2d(7.8)+',"1",0,1,1,"'+fitText(line3,'1',sideW)+'"');
   o.push('TEXT '+px+','+mm2d(11.6)+',"'+codeFont+'",0,1,1,"'+fitText(code,codeFont,fullW)+'"');
+  if(dateOnCode) o.push('TEXT '+(right-dtW)+','+(mm2d(11.6)+(codeFont==='2'?8:0))+',"1",0,1,1,"'+dt+'"');
   return o;
 }
 
@@ -3696,6 +3876,9 @@ function renderItems(){
   const allCats=[...new Set(cats().map(c=>c.name).concat(DB.items.map(i=>i.cat).filter(Boolean)))];
   $('#catL').innerHTML=allCats.map(c=>`<option>${esc(c)}</option>`).join('');
   $('#venL').innerHTML=[...new Set(DB.batches.map(b=>b.ven).filter(Boolean))].map(c=>`<option>${esc(c)}</option>`).join('');
+  if($('#rackL')) $('#rackL').innerHTML=[...new Set(
+      DB.items.map(i=>i.loc).concat(DB.batches.map(b=>b.rack)).filter(Boolean)
+    )].sort().map(c=>`<option>${esc(c)}</option>`).join('');
   if(!$('#dDate').value)$('#dDate').value=today();
 }
 
@@ -3921,7 +4104,21 @@ function renderStatus(){
     }
   }
 }
-function render(){renderStock();renderItems();dPackShow();renderLabels();renderLog();renderCats();renderClear();renderStatus();previewCode();}
+/* The Labels tab (a QR per sticker) and the Log (hundreds of rows) were
+   redrawn on every scan even when nobody was looking at them — over a
+   second of frozen screen on a slow phone. They are now redrawn when
+   they are on screen, or the moment you open them. */
+var staleLabels=false, staleLog=false;
+function render(){
+  SMC=null; SMC=stockMaps();
+  try{
+    renderStock();renderItems();dPackShow();
+    if(view==='labels'){ renderLabels(); staleLabels=false; } else staleLabels=true;
+    if(view==='log'){ renderLog(); staleLog=false; } else staleLog=true;
+    renderCats();renderClear();renderStatus();previewCode();
+  }
+  finally{ SMC=null; }
+}
 
 /* ---------- boot ---------- */
 /* Startup self-check. A missing core function used to surface much later
