@@ -581,6 +581,28 @@ table.ledtab.price td{vertical-align:middle}
 .ent .q{font-weight:700;white-space:nowrap;font-size:15px}
 .ent.in .q{color:var(--tertiary)}.ent.out .q{color:var(--warn)}.ent.adj .q{color:var(--error)}
 .ent .bal{text-align:right;min-width:86px}.ent .bal b{display:block;white-space:nowrap}
+button.t.big{border:0;text-align:left;cursor:pointer;font:inherit;color:#fff;transition:transform .12s,box-shadow .12s}
+button.t.big:hover{box-shadow:0 6px 18px rgba(8,33,76,.3)}
+button.t.big:active{transform:scale(.98)}
+button.t.big .tap{margin-top:6px;font-size:12.5px;font-weight:600;background:rgba(255,255,255,.18);border-radius:999px;padding:4px 10px;align-self:flex-start}
+.ledpk{margin:12px 0 4px;border:2px solid var(--primary);border-radius:16px;padding:12px 14px;background:var(--surface)}
+.pkhead{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 10px;margin-bottom:8px}
+.pkhead b{font:700 16px var(--display)}
+.pkhint{font-size:12px;color:var(--on-surface-dim);margin-left:auto}
+.pksrch{margin:4px 0 8px;min-width:0}
+.pklist{max-height:60vh;overflow:auto;-webkit-overflow-scrolling:touch}
+.pkrow{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 4px;border-bottom:1px solid var(--outline-var)}
+.pkrow:last-child{border-bottom:0}
+.pkrow .c{min-width:0}
+.pkrow .code{font:700 16px var(--mono);letter-spacing:.02em;display:block}
+.pkrow small{display:block;font-size:12px;color:var(--on-surface-dim)}
+.pkrow .a{text-align:right;white-space:nowrap}
+.pkrow .a b{display:block}
+.pkrow.part{background:linear-gradient(90deg,rgba(176,108,0,.10),transparent 70%)}
+.pkrow.part .a b{color:var(--warn)}
+.pkfoot{margin-top:10px;text-align:right}
+.pkrow small .nw{white-space:nowrap}
+.pknote{margin:10px 0 0;padding:10px 12px;border-radius:10px;background:var(--sc-low);font-size:13px;color:var(--on-surface-var)}
 .ledmonths{display:none}
 .lm{border:1px solid var(--outline-var);border-radius:14px;padding:10px 12px;margin-bottom:10px;background:var(--surface)}
 .lm.cur{border-color:var(--primary);background:var(--primary-container)}
@@ -1283,7 +1305,7 @@ function qrSVG(t){const g=qrMatrix(t);if(!g)return '<svg viewBox="0 0 10 10"></s
    Stock on hand is never stored. It is always the sum of the
    movement log, so the numbers can always be explained.
    ============================================================ */
-const BUILD='2026-11-27.37';
+const BUILD='2026-12-11.38';
 var BULK=0;          /* >0 while a bulk delivery is being created */
 const LK='storectl:v2';
 let DB={items:[],batches:[],moves:[],seq:1,
@@ -4264,7 +4286,7 @@ function render(){
    being used. Read-only: it only ever reads the movements that are
    already stored, so it cannot change or lose stock.
    ============================================================ */
-var LED={code:null,shown:100,sig:''};
+var LED={code:null,shown:100,sig:'',pk:false,pkq:''};
 const ledSign=m=>m.type==='OUT'?-m.qty:m.qty;          /* same rule as stockMaps */
 function ledDay(ts){
   const d=new Date(ts);
@@ -4345,7 +4367,9 @@ function ledgerOf(code){
   let avg=0, avgNote='';
   if(done.length){ avg=done.reduce((s,ym)=>s+months[ym].outB,0)/done.length;
     avgNote=done.length===1?ledMonthName(done[0]):(ledMonthName(done[0])+' – '+ledMonthName(done[done.length-1])); }
-  else if(months[thisYM]){ avg=months[thisYM].outB; avgNote='this month so far'; }
+  /* nothing went out in the finished months, but some has this month:
+     use this month rather than claim it has never been used */
+  if(!avg&&months[thisYM]&&months[thisYM].outB>0){ avg=months[thisYM].outB; avgNote='this month so far'; }
   return {it,serial,months,order:order.slice().reverse(),rows:rows.reverse(),bal,open,avg,avgNote,thisYM};
 }
 
@@ -4468,8 +4492,10 @@ function ledgerHTML(L){
     </div>
 
     <div class="ledtiles">
-      <div class="t big ${gone?'bad':low?'warn':''}"><span class="k">In store now</span>
-        <span class="v">${ledQty(L,now,nowPk)}</span>${status}</div>
+      <button type="button" class="t big ${gone?'bad':low?'warn':''}" id="ledPkBtn" aria-expanded="${LED.pk?'true':'false'}">
+        <span class="k">In store now</span>
+        <span class="v">${ledQty(L,now,nowPk)}</span>${status}
+        ${now>0?`<span class="tap">${LED.pk?'Hide codes ▲':'Tap to see every code ▼'}</span>`:''}</button>
       <div class="t"><span class="k">Used per month</span><span class="v">${L.avg?ledQty(L,Math.round(L.avg),null):'<b>—</b>'}</span>
         <small>${L.avgNote?'average, '+esc(L.avgNote):'nothing issued yet'}</small></div>
       <div class="t"><span class="k">Stock will last</span><span class="v"><b>${esc(lastTxt)}</b></span>
@@ -4477,6 +4503,8 @@ function ledgerHTML(L){
       <div class="t"><span class="k">Reorder level</span><span class="v">${it.min>0?ledQty(L,it.min,null):'<b>Not set</b>'}</span>
         <small>${it.min>0?(low?'below it now':'above it'):'set it on the Items tab'}</small></div>
     </div>
+
+    ${LED.pk?ledPacksHTML(L):''}
 
     <h3 class="ledsec">Month by month</h3>
     <p class="ledhint">Start + Came in − Went out = Left. Newest month on top.</p>
@@ -4501,6 +4529,51 @@ function ledgerHTML(L){
     <div class="ledfoot"><button class="btn ghost sm" id="ledCsv">Download register (Excel)</button></div>`;
 }
 
+/* Every pack or delivery of this item that still has stock, oldest
+   first — the order they should be used in. A part-used packet says how
+   much is left in it. The list is drawn from the same per-pack balances
+   as the stock screen, so its total is checked against "In store now". */
+function ledOpenList(L){
+  const {byBatch}=stockMaps();
+  return DB.batches.filter(b=>b.code===L.it.code&&(byBatch[b.bcode]||0)>0)
+    .map(b=>({b,left:byBatch[b.bcode],full:+b.qty0||0,day:b.recv||''}))
+    .sort((x,y)=>String(x.day).localeCompare(String(y.day))||String(x.b.bcode).localeCompare(String(y.b.bcode),undefined,{numeric:true}));
+}
+function ledPacksHTML(L){
+  const it=L.it, list=ledOpenList(L);
+  const q=(LED.pkq||'').trim().toUpperCase();
+  const shown=q?list.filter(x=>[x.b.bcode,x.b.ven,x.b.lot,x.b.rack].join(' ').toUpperCase().includes(q)):list;
+  const word=hasPack(it)?packName(it,2):'deliveries';
+  const sum=list.reduce((t,x)=>t+x.left,0);
+  const loose=L.bal-sum;           /* stock not tied to any pack code */
+  const part=list.filter(x=>x.full&&x.left<x.full).length;
+  const rows=shown.map(x=>{
+    const b=x.b, isPart=x.full&&x.left<x.full;
+    const amt = hasPack(it)
+      ? (isPart?`<b>${esc(fmt(x.left))} of ${esc(fmt(x.full))} ${esc(unitName(it,x.full))}</b><small>part used</small>`
+               :`<b>${esc(fmt(x.left))} ${esc(unitName(it,x.left))}</b><small>full ${esc(it.pack)}</small>`)
+      : `<b>${esc(fmt(x.left))} ${esc(unitName(it,x.left))}</b>`;
+    const meta=[x.day?'Came '+dmy(x.day):'', b.ven||'', b.lot?'Inv '+b.lot:'', rackOf(b,it)?'Rack '+rackOf(b,it):'']
+      .filter(Boolean).map(t=>`<span class="nw">${esc(t)}</span>`).join(' · ');
+    return `<div class="pkrow${isPart?' part':''}"><div class="c"><span class="code">${esc(b.bcode)}</span><small>${meta}</small></div><div class="a">${amt}</div></div>`;
+  }).join('');
+  return `<div class="ledpk" id="ledPk">
+    <div class="pkhead"><b>${list.length} ${esc(word)} in store</b>${part?` <span class="pill">${part} part used</span>`:''}
+      <span class="pkhint">Oldest first — use from the top</span></div>
+    ${list.length>8?`<div class="srch pksrch"><span class="ic">&#9906;</span><input id="ledPkQ" placeholder="Search code, vendor, invoice, rack…" value="${esc(LED.pkq||'')}" autocomplete="off"></div>`:''}
+    <div class="pklist">${rows||'<p class="ledhint">No code matches “'+esc(q)+'”.</p>'}</div>
+    ${Math.abs(loose)>1e-6?`<p class="pknote">These codes add up to <b>${esc(fmt(sum))} ${esc(unitName(it,sum))}</b>.
+      A stock count correction of <b>${loose>0?'+':'−'}${esc(fmt(Math.abs(loose)))} ${esc(unitName(it,loose))}</b>, not tied to any one code,
+      makes the total <b>${esc(fmt(L.bal))} ${esc(unitName(it,L.bal))}</b>.</p>`:''}
+    <div class="pkfoot"><button class="btn ghost sm" id="ledPkCsv">Download codes (Excel)</button></div>
+  </div>`;
+}
+function ledPacksCSV(L){
+  const q=v=>'"'+String(v==null?'':v).replace(/"/g,'""')+'"';
+  const out=[['Code','Left','Full size','Unit','Received','Vendor','Invoice','Rack'].map(q).join(',')];
+  ledOpenList(L).forEach(x=>out.push([x.b.bcode,x.left,x.full||'',L.it.unit,x.day?dmy(x.day):'',x.b.ven||'',x.b.lot||'',rackOf(x.b,L.it)].map(q).join(',')));
+  download('codes-in-store-'+L.it.code+'.csv','\ufeff'+out.join('\r\n'));
+}
 function ledFindHTML(q){
   q=String(q||'').trim().toLowerCase();
   const {byItem}=stockMaps();
@@ -4520,7 +4593,7 @@ function openLedger(code,opts){
   box.classList.add('on'); document.body.classList.add('ledopen');
   if(!wasOpen){ try{ history.pushState({led:1},''); }catch(e){} }
   if(code){
-    LED.code=code; LED.shown=100;
+    LED.code=code; LED.shown=100; LED.pk=!!opts.packs; LED.pkq='';
     $('#ledFind').value=''; $('#ledResults').innerHTML=''; $('#ledResults').style.display='none';
     renderLedger(true);
   } else {
@@ -4543,7 +4616,17 @@ function renderLedger(top){
   $('#ledBody').innerHTML=(ok?'':`<div class="ledwarn">This register (${fmt(L.bal)}) does not match the stock screen (${fmt(sm)}). Do not rely on it — report it.</div>`)+ledgerHTML(L);
   if(top) $('#ledCard').scrollTop=0;
   const mb=$('#ledMore'); if(mb) mb.onclick=()=>{ LED.shown+=200; renderLedger(false); };
+  const pb=$('#ledPkBtn'); if(pb) pb.onclick=()=>{ if(L.bal<=0&&!LED.pk) return; LED.pk=!LED.pk; LED.pkq='';
+    renderLedger(false); if(LED.pk){ const el=$('#ledPk'); if(el) el.scrollIntoView({block:'start',behavior:'smooth'}); } };
+  renderLedgerPkWire();
   const cb=$('#ledCsv'); if(cb) cb.onclick=()=>ledgerCSV(L);
+}
+/* re-attach the list's own controls after it is redrawn on its own */
+function renderLedgerPkWire(){
+  const L=ledgerOf(LED.code); if(!L) return;
+  const pq=$('#ledPkQ'); if(pq) pq.addEventListener('input',()=>{ LED.pkq=pq.value; const st=pq.selectionStart;
+    $('#ledPk').outerHTML=ledPacksHTML(ledgerOf(LED.code)); renderLedgerPkWire(); const n=$('#ledPkQ'); if(n){ n.focus(); n.setSelectionRange(st,st);} });
+  const pc=$('#ledPkCsv'); if(pc) pc.onclick=()=>ledPacksCSV(L);
 }
 function closeLedger(fromPop){
   const box=$('#ledModal'); if(!box||!box.classList.contains('on')) return;
