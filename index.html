@@ -604,6 +604,8 @@ button.t.big .tap{margin-top:6px;font-size:12.5px;font-weight:600;background:rgb
 .pkrow small .nw{white-space:nowrap}
 .pknote{margin:10px 0 0;padding:10px 12px;border-radius:10px;background:var(--sc-low);font-size:13px;color:var(--on-surface-var)}
 .ledmonths{display:none}
+/* the browser skips laying out category tables that are off screen */
+.catblk{content-visibility:auto;contain-intrinsic-size:auto 420px}
 .lm{border:1px solid var(--outline-var);border-radius:14px;padding:10px 12px;margin-bottom:10px;background:var(--surface)}
 .lm.cur{border-color:var(--primary);background:var(--primary-container)}
 .lmh{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:8px}
@@ -1305,7 +1307,7 @@ function qrSVG(t){const g=qrMatrix(t);if(!g)return '<svg viewBox="0 0 10 10"></s
    Stock on hand is never stored. It is always the sum of the
    movement log, so the numbers can always be explained.
    ============================================================ */
-const BUILD='2026-12-11.38';
+const BUILD='2026-12-11.39';
 var BULK=0;          /* >0 while a bulk delivery is being created */
 const LK='storectl:v2';
 let DB={items:[],batches:[],moves:[],seq:1,
@@ -1328,7 +1330,10 @@ const $$=s=>{ const m=document.getElementById('smBody');
   return [...document.querySelectorAll(s)]; };
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const numv=n=>{const x=parseFloat(n);return isFinite(x)?x:0;};
-const fmt=n=>(Math.round(n*1000)/1000).toLocaleString('en-IN');
+/* one formatter, reused: toLocaleString builds a new one on every call,
+   and a refresh formats thousands of numbers */
+const NF=new Intl.NumberFormat('en-IN',{maximumFractionDigits:3});
+const fmt=n=>NF.format(Math.round(n*1000)/1000);
 const money=n=>DB.settings.cur+fmt(Math.round(n*100)/100);
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
 const nowISO=()=>new Date().toISOString();
@@ -1415,6 +1420,7 @@ const SB={
   },
   async pull(force){
     if(!force && DB.outbox && DB.outbox.length){ flushSoon(0); return false; }
+    const before=dbSig(); this.changed=true;
     const prevItems=DB.items.slice(), prevBatches=DB.batches.slice(), prevMoves=DB.moves.slice();
     const [items,batches,moves]=await Promise.all([
       this.getAll('items?select=*','code.asc'),
@@ -1454,8 +1460,17 @@ const SB={
     (prevItems||[]).forEach(i=>{ if(!si.has(i.code)&&!tomb.has(i.code)){ DB.items.push(i);
       enqueue({t:'items',k:'upsert',key:'code',val:i.code,row:itemRow(i)}); } });
 
-    this.ok=true; lastPull=Date.now(); return true;}
+    this.ok=true; lastPull=Date.now(); this.changed=dbSig()!==before; return true;}
 };
+/* a fingerprint of everything shown on screen: if a full download brings
+   nothing new, the screen and the saved copy are left alone */
+function dbSig(){
+  let h=0; const add=x=>{ const t=String(x); for(let i=0;i<t.length;i++) h=(h*31+t.charCodeAt(i))|0; };
+  for(const i of DB.items) add([i.code,i.name,i.cat,i.unit,i.min,i.rate,i.sup,i.loc,i.note,i.pack,i.packQty,i.whole,i.serial,i.packSet].join('|'));
+  for(const b of DB.batches) add([b.bcode,b.code,b.qty0,b.printed||'',b.rack||'',b.ven||'',b.lot||'',b.rate||0,b.exp||'',b.recv||''].join('|'));
+  for(const m of DB.moves) add(m.id+'|'+m.qty+'|'+m.type+'|'+(m.bcode||''));
+  return h+':'+DB.items.length+':'+DB.batches.length+':'+DB.moves.length;
+}
 
 /* ---------- writes go through here ---------- */
 /* ============================================================
@@ -1501,7 +1516,8 @@ function outbox(){ return DB.outbox||(DB.outbox=[]); }
    every write back and does one at the end. */
 function bulkStart(){ BULK++; }
 function bulkEnd(){ if(--BULK>0) return; saveNow(); renderStatus(); flushSoon(0); }
-function saveNow(){ if(BULK) return; clearTimeout(saveT); Local.save(DB); }   /* the queue must survive a crash */
+function saveNow(){ if(BULK) return; clearTimeout(saveT); Local.save(DB); }
+function saveSoon(){ if(BULK) return; clearTimeout(saveT); saveT=setTimeout(()=>Local.save(DB),2500); }   /* the queue must survive a crash */
 function enqueue(op){
   if(!SB.on) return;
   op.oid=uid(); op.tries=0; op.err=null; op.at=nowISO();
@@ -1629,7 +1645,7 @@ async function autoPull(){
   /* do not yank the screen out from under someone mid-scan */
   if(document.getElementById('scanModal').classList.contains('on')) return;
   pulling=true;
-  try{ const done=await SB.pull(); if(done){ persistLocal(); render(); } }
+  try{ const done=await SB.pull(); if(done){ if(SB.changed){ persistLocal(); render(); } else renderStatus(); } }
   catch(e){ SB.ok=false; renderStatus(); }
   finally{ pulling=false; }
 }
@@ -1685,7 +1701,10 @@ async function flush(){
      it answers 409 and we move on — so the queue is written out every
      25 records instead of every one. */
   let since=0;
-  const mark=f=>{ if(f||++since>=25){ since=0; saveNow(); renderStatus(); } };
+  /* "sent" is written to the phone at the next quiet moment, not at once:
+     the entry itself was already saved when it was made, and re-sending
+     after a crash is harmless (the server ignores duplicates) */
+  const mark=f=>{ if(f||++since>=25){ since=0; saveSoon(); renderStatus(); } };
   let slow=0;                     /* records to send singly after a group fails */
   try{
     while(q.length){
@@ -1758,7 +1777,7 @@ async function flush(){
       DB.stuck=(DB.stuck||[]).concat([op]).slice(-500);
       saveNow(); renderStatus(); continue;
     }
-  } finally { flushing=false; saveNow(); renderStatus(); }
+  } finally { flushing=false; if(since) saveSoon(); renderStatus(); }
   pullSoon(500);                                 /* queue empty: now safe to catch up */
 }
 
@@ -1771,7 +1790,9 @@ setInterval(async()=>{
   if(!SB.on||pulling||document.hidden) return;
   if(outbox().length){ if(!flushing) flush(); return; }
   const every=Math.max(1000,+DB.settings.syncEvery||1000);
-  const full =Math.max(15000,+DB.settings.fullEvery||60000);
+  /* the full re-download is a safety check (new entries already arrive
+     every second); it was 2 MB a minute and a 1-second freeze each time */
+  const full =Math.max(60000,+DB.settings.fullEvery||300000);
   if(Date.now()-lastPull>full){ autoPull(); return; }
   if(Date.now()-lastTick<every) return;
   if(document.getElementById('scanModal').classList.contains('on')) return;
@@ -1791,7 +1812,22 @@ setInterval(async()=>{
    page stall for seconds. Inside a refresh nothing can change, so the
    answer is worked out once and reused until the refresh ends. Outside a
    refresh it is always calculated fresh, exactly as before. */
-var SMC=null;
+var SMC=null, BIX=null;
+/* Packs of one item. Inside a refresh they are grouped once (BIX) instead of
+   searching all ~6,000 packs again for each of 420 items. */
+function packsOf(code){
+  if(SMC){
+    if(!BIX){ BIX={}; for(const b of DB.batches) (BIX[b.code]||(BIX[b.code]=[])).push(b); }
+    return BIX[code]||[];
+  }
+  return DB.batches.filter(b=>b.code===code);
+}
+/* run fn with stock worked out once; nested calls reuse the outer answer */
+function withStock(fn){
+  if(SMC) return fn();
+  SMC=stockMaps();
+  try{ return fn(); } finally{ SMC=null; BIX=null; }
+}
 function stockMaps(){
   if(SMC) return SMC;
   const byItem={}, byBatch={};
@@ -1851,7 +1887,7 @@ const toPacks=(it,base)=>hasPack(it)?base/packSize(it):base;
    pack count must be counted, never derived by division. */
 function openPacks(itCode){
   const {byBatch}=stockMaps();
-  return DB.batches.filter(b=>b.code===itCode&&(byBatch[b.bcode]||0)>0).length;
+  return packsOf(itCode).filter(b=>(byBatch[b.bcode]||0)>0).length;
 }
 /* "9,000 pcs · 3 rolls" */
 function qtyText(it,base){
@@ -2524,6 +2560,7 @@ function go(v){
   view=v;
   if(v==='labels'&&staleLabels){ staleLabels=false; renderLabels(); }
   if(v==='log'&&staleLog){ staleLog=false; renderLog(); }
+  if(v==='items'&&staleItems){ staleItems=false; withStock(renderItems); }
   $$('section.view').forEach(s=>s.classList.toggle('on',s.id==='v-'+v));
   window.scrollTo({top:0,behavior:'smooth'});
   closeSheet(); paintNav(); hideTip();
@@ -3764,7 +3801,8 @@ const whenStr=iso=>{const d=new Date(iso);
   return d.toLocaleDateString('en-IN',{day:'2-digit',month:'short'})+' '+
          d.toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit',hour12:false});};
 
-$('#q').oninput=renderStock; $('#fLow').onchange=renderStock; $('#qm').oninput=()=>{logShow=500;renderLog();};
+/* redraw once typing pauses, not on every letter */
+let qT=null; $('#q').oninput=()=>{ clearTimeout(qT); qT=setTimeout(renderStock,200); }; $('#fLow').onchange=renderStock; $('#qm').oninput=()=>{logShow=500;renderLog();};
 $('#fExp').onchange=renderStock;
 ['logFrom','logTo'].forEach(id=>{const el=$('#'+id); if(el) el.oninput=()=>{logShow=500;renderLog();};});
 if($('#qmClear')) $('#qmClear').onclick=()=>{ $('#qm').value=''; logShow=500; renderLog(); $('#qm').focus(); };
@@ -3784,7 +3822,11 @@ document.addEventListener('keydown',e=>{
   e.preventDefault(); go('stock'); setTimeout(()=>$('#q').focus(),80);
 });
 
-function renderStock(){
+/* Typing in the search box used to redraw this with no shared stock figure,
+   so every item recalculated the whole ledger twice — about 840 full passes
+   over 10,000 entries per letter typed. Now it is worked out once. */
+function renderStock(){ return withStock(renderStockNow); }
+function renderStockNow(){
   const {byItem,byBatch}=stockMaps();
   const q=$('#q').value.trim().toLowerCase(), lowOnly=$('#fLow').checked;
   const expOnly=$('#fExp')&&$('#fExp').checked;
@@ -3792,13 +3834,13 @@ function renderStock(){
     const oh=byItem[i.code]||0;
     if(lowOnly&&!(i.min>0&&oh<=i.min))return false;
     if(expOnly){
-      const soon=DB.batches.some(x=>x.code===i.code&&(byBatch[x.bcode]||0)>0
+      const soon=packsOf(i.code).some(x=>(byBatch[x.bcode]||0)>0
         &&x.exp&&dTo(x.exp)!==null&&dTo(x.exp)<=DB.settings.expDays);
       if(!soon)return false;
     }
     if(!q)return true;
     /* also match a batch or roll code, so scanning a sticker into the box finds its item */
-    const kids=DB.batches.filter(x=>x.code===i.code).map(x=>x.bcode+' '+(x.ven||'')+' '+(x.lot||'')).join(' ');
+    const kids=packsOf(i.code).map(x=>x.bcode+' '+(x.ven||'')+' '+(x.lot||'')).join(' ');
     return [i.code,i.name,i.cat,i.sup,i.loc,i.unit,i.pack,i.note,kids]
       .join(' ').toLowerCase().includes(q);
   }).sort((a,b)=>a.name.localeCompare(b.name));
@@ -3813,13 +3855,13 @@ function renderStock(){
 
   const stockRow=i=>{
     const oh=byItem[i.code]||0, low=i.min>0&&oh<=i.min;
-    const kids=DB.batches.filter(b=>b.code===i.code&&(byBatch[b.bcode]||0)>0);
+    const kids=packsOf(i.code).filter(b=>(byBatch[b.bcode]||0)>0);
     const soon=kids.filter(b=>{const d=dTo(b.exp);return d!==null&&d<=DB.settings.expDays;}).length;
     const gone=oh<=0&&i.min>0;
     return `<tr class="${gone?'out':(low?'low':'')}" data-led="${esc(i.code)}" title="Tap to see the ledger">
       <td class="code">${esc(i.code)}</td>
       <td>${catDot(i.cat)}${esc(i.name)}${gone?' <span class="pill gone">Out</span>':(low?' <span class="pill urgent">Reorder</span>':'')}${
-        (!hasPack(i)&&!i.packSet&&DB.batches.some(x=>x.code===i.code))
+        (!hasPack(i)&&!i.packSet&&packsOf(i.code).length>0)
           ? ' <span class="pill exp">Packing never set</span>' : ''}${hasPack(i)?'<div class="rcd" style="font-size:11px;opacity:.6">'+esc(packText(i))+'</div>':''}</td>
       <td class="num">${isWhole(i)
           ? (isSerial(i)
@@ -3989,6 +4031,8 @@ function tileAction(t){
 function renderItems(){
   const iq=($('#iq')?$('#iq').value:'').trim().toLowerCase();
   if($('#iq')) $('#iq').closest('.srch').classList.toggle('has',!!iq);
+  /* the 420-row table is drawn only when the Items tab is open */
+  if(view!=='items'){ staleItems=true; } else { staleItems=false;
   $('#tItems tbody').innerHTML=DB.items.slice()
     .filter(i=>!iq||[i.code,i.name,i.cat,i.sup,i.loc,i.pack].join(' ').toLowerCase().includes(iq))
     .sort((a,b)=>a.name.localeCompare(b.name)).map(i=>`<tr>
@@ -4023,6 +4067,7 @@ function renderItems(){
     toast('Deleted '+it.code+(SB.on?' — removing from the cloud':''));
     resetItemForm(); lastMove=null; render();
   });
+  }
   const opts=DB.items.slice().sort((a,b)=>a.name.localeCompare(b.name))
     .map(i=>`<option value="${esc(i.code)}">${esc(i.name)} — ${esc(i.code)}</option>`).join('');
   const cur=$('#dItem').value; $('#dItem').innerHTML=opts; if(cur)$('#dItem').value=cur;
@@ -4263,9 +4308,9 @@ function renderStatus(){
    redrawn on every scan even when nobody was looking at them — over a
    second of frozen screen on a slow phone. They are now redrawn when
    they are on screen, or the moment you open them. */
-var staleLabels=false, staleLog=false;
+var staleLabels=false, staleLog=false, staleItems=false;
 function render(){
-  SMC=null; SMC=stockMaps();
+  SMC=null; BIX=null; SMC=stockMaps();
   try{
     renderStock();renderItems();dPackShow();
     if(view==='labels'){ renderLabels(); staleLabels=false; } else staleLabels=true;
@@ -4274,7 +4319,7 @@ function render(){
     if(LED.code){ const L=DB.moves.filter(m=>m.code===LED.code); const bal=L.reduce((t,m)=>t+ledSign(m),0);
       if(L.length+':'+bal!==LED.sig) renderLedger(false); }
   }
-  finally{ SMC=null; }
+  finally{ SMC=null; BIX=null; }
 }
 
 
@@ -4675,7 +4720,7 @@ $('#ledFind').addEventListener('keydown',e=>{
   const first=$('#ledResults .ledpick'); if(first){ e.preventDefault(); openLedger(first.dataset.led); }
 });
 ['iq','oq'].forEach(id=>{ const el=$('#'+id); if(!el) return;
-  el.addEventListener('input',()=>{ SMC=null; if(id==='iq') renderItems(); else renderStock(); });
+  let t=null; el.addEventListener('input',()=>{ clearTimeout(t); t=setTimeout(()=>{ if(id==='iq') renderItems(); else renderStock(); },200); });
   const c=$('#'+id+'Clear'); if(c) c.onclick=()=>{ el.value=''; el.dispatchEvent(new Event('input')); el.focus(); }; });
 
 /* ---------- boot ---------- */
